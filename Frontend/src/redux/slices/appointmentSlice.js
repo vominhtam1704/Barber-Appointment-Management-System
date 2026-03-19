@@ -13,6 +13,30 @@ export const fetchAppointments = createAsyncThunk(
   }
 );
 
+export const cancelAppointment = createAsyncThunk(
+  'appointments/cancelAppointment',
+  async ({ appointment_id }, { rejectWithValue }) => {
+    try {
+      const response = await api.patch(`/appointments/${appointment_id}/status`, { status: 'cancelled' });
+      return response.data.data;
+    } catch (error) {
+      return rejectWithValue(error.response?.data?.message || 'Không thể hủy lịch này');
+    }
+  }
+);
+
+export const updateAppointmentStatus = createAsyncThunk(
+  'appointments/updateAppointmentStatus',
+  async ({ appointment_id, status }, { rejectWithValue }) => {
+    try {
+      const response = await api.patch(`/appointments/${appointment_id}/status`, { status });
+      return response.data.data;
+    } catch (error) {
+      return rejectWithValue(error.response?.data?.message || 'Không thể cập nhật trạng thái');
+    }
+  }
+);
+
 export const createAppointment = createAsyncThunk(
   'appointments/createAppointment',
   async (appointmentData, { rejectWithValue }) => {
@@ -95,6 +119,27 @@ const appointmentSlice = createSlice({
       state.availableSlots = action.payload.slots;
     });
     builder.addCase(getAvailableSlots.rejected, (state, action) => {
+      state.loading = false;
+      state.error = action.payload;
+    });
+
+    builder.addCase(cancelAppointment.pending, (state) => {
+      state.loading = true;
+      state.error = null;
+    });
+    builder.addCase(cancelAppointment.fulfilled, (state, action) => {
+      state.loading = false;
+      state.appointments = state.appointments.map(appt => (
+        appt.appointment_id === action.payload.appointment_id ? action.payload : appt
+      ));
+    });
+    builder.addCase(updateAppointmentStatus.fulfilled, (state, action) => {
+      state.loading = false;
+      state.appointments = state.appointments.map(appt => (
+        appt.appointment_id === action.payload.appointment_id ? action.payload : appt
+      ));
+    });
+    builder.addCase(cancelAppointment.rejected, (state, action) => {
       state.loading = false;
       state.error = action.payload;
     });

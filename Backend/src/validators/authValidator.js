@@ -11,7 +11,9 @@ const authValidator = {
             'string.email': 'Email không hợp lệ',
             'any.required': 'Email là bắt buộc'
         }),
-        phone: Joi.string().optional().pattern(/^[0-9]{10,15}$/),
+        phone: Joi.string().empty('').optional().pattern(/^[0-9]{10,15}$/).messages({
+            'string.pattern.base': 'Số điện thoại phải từ 10-15 chữ số'
+        }),
         password_hash: Joi.string().required().min(8).messages({
             'string.min': 'Mật khẩu phải có ít nhất 8 ký tự',
             'any.required': 'Mật khẩu là bắt buộc'

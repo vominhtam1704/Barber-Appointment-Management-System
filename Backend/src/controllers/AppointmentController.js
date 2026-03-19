@@ -1,8 +1,28 @@
 const { Op } = require('sequelize');
-const { Appointment, Barber, User, Service, AppointmentService, BarberSlot, Payment } = require('../models');
-const { NotFoundError, ConflictError, ValidationError } = require('../utils/errorHandler');
+const { Appointment, Barber, User, Service, AppointmentService, Payment } = require('../models');
+const { NotFoundError, ConflictError, ValidationError, AuthorizationError } = require('../utils/errorHandler');
 const { responseSuccess } = require('../utils/responseHandler');
 const logger = require('../utils/logger');
+
+const appointmentIncludes = [
+    { model: User, as: 'customer', attributes: ['user_id', 'full_name', 'email', 'phone'] },
+    {
+        model: Barber,
+        as: 'barber',
+        attributes: ['barber_id', 'specialist', 'rating', 'working_start_time', 'working_end_time', 'is_available'],
+        include: [
+            { model: User, as: 'userInfo', attributes: ['user_id', 'full_name', 'email', 'avatar_url'] }
+        ]
+    },
+    { model: AppointmentService, as: 'services', include: [{ model: Service, as: 'service' }] },
+    { model: Payment, as: 'payment' }
+];
+
+const loadAppointmentWithRelations = (appointmentId) => {
+    return Appointment.findByPk(appointmentId, {
+        include: appointmentIncludes
+    });
+};
 
 class AppointmentController {
     async getAll(req, res, next) {
@@ -24,11 +44,7 @@ class AppointmentController {
 
             const { count, rows } = await Appointment.findAndCountAll({
                 where,
-                include: [
-                    { model: User, as: 'customer', attributes: ['user_id', 'full_name', 'email', 'phone'] },
-                    { model: Barber, as: 'barber', attributes: ['barber_id'] },
-                    { model: AppointmentService, as: 'services', include: [{ model: Service, as: 'service' }] }
-                ],
+                include: appointmentIncludes,
                 offset,
                 limit: parseInt(limit),
                 order: [['appointment_date', 'DESC']]
@@ -49,14 +65,7 @@ class AppointmentController {
         try {
             const { id } = req.params;
 
-            const appointment = await Appointment.findByPk(id, {
-                include: [
-                    { model: User, as: 'customer', attributes: ['user_id', 'full_name', 'email', 'phone'] },
-                    { model: Barber, as: 'barber' },
-                    { model: AppointmentService, as: 'services', include: [{ model: Service, as: 'service' }] },
-                    { model: Payment, as: 'payment' }
-                ]
-            });
+            const appointment = await loadAppointmentWithRelations(id);
 
             if (!appointment) {
                 throw new NotFoundError('Lịch hẹn không tồn tại');
@@ -70,15 +79,18 @@ class AppointmentController {
 
     async create(req, res, next) {
         try {
-            const { customer_id, barber_id, appointment_date, appointment_time, services, notes } = req.body;
+            const { barber_id, appointment_date, appointment_time, services, notes } = req.body;
+            const customer_id = req.user?.user_id;
 
-            // Check if barber exists
-            const barber = await Barber.findByPk(barber_id);
-            if (!barber) {
-                throw new NotFoundError('Thợ cắt không tìm thấy');
+            if (!customer_id) {
+                throw new AuthorizationError('Cần đăng nhập để tạo lịch');
             }
 
-            // Check if slot is already booked
+            const barber = await Barber.findByPk(barber_id);
+            if (!barber) {
+                throw new NotFoundError('Thợ cắt không tồn tại');
+            }
+
             const existingAppointment = await Appointment.findOne({
                 where: {
                     barber_id,
@@ -89,10 +101,9 @@ class AppointmentController {
             });
 
             if (existingAppointment) {
-                throw new ConflictError('Thlovt thời gian này đã được booking');
+                throw new ConflictError('Khung giờ đã được đặt trước');
             }
 
-            // Create appointment
             const newAppointment = await Appointment.create({
                 customer_id,
                 barber_id,
@@ -103,36 +114,27 @@ class AppointmentController {
                 total_price: 0
             });
 
-            // Add services to appointment
             let totalPrice = 0;
             if (services && services.length > 0) {
                 for (const serviceId of services) {
                     const service = await Service.findByPk(serviceId);
-                    if (service) {
-                        await AppointmentService.create({
-                            appointment_id: newAppointment.appointment_id,
-                            service_id: serviceId,
-                            price_at_time: service.price,
-                            quantity: 1
-                        });
-                        totalPrice += service.price;
-                    }
+                    if (!service) continue;
+                    await AppointmentService.create({
+                        appointment_id: newAppointment.appointment_id,
+                        service_id: serviceId,
+                        price_at_time: service.price,
+                        quantity: 1
+                    });
+                    const priceNumber = parseFloat(service.price);
+                    totalPrice += Number.isFinite(priceNumber) ? priceNumber : 0;
                 }
             }
 
-            // Update total price
             await newAppointment.update({ total_price: totalPrice });
 
             logger.info(`Tạo lịch hẹn: ID ${newAppointment.appointment_id}`);
 
-            // Fetch full appointment data
-            const fullAppointment = await Appointment.findByPk(newAppointment.appointment_id, {
-                include: [
-                    { model: User, as: 'customer' },
-                    { model: Barber, as: 'barber' },
-                    { model: AppointmentService, as: 'services', include: [{ model: Service, as: 'service' }] }
-                ]
-            });
+            const fullAppointment = await loadAppointmentWithRelations(newAppointment.appointment_id);
 
             responseSuccess(res, fullAppointment, 'Tạo lịch hẹn thành công', 201);
         } catch (error) {
@@ -154,11 +156,17 @@ class AppointmentController {
                 throw new NotFoundError('Lịch hẹn không tồn tại');
             }
 
+            if (req.user.role !== 'admin' && appointment.customer_id !== req.user.user_id) {
+                throw new AuthorizationError('Bạn không có quyền thay đổi lịch này');
+            }
+
             await appointment.update({ status });
 
             logger.info(`Cập nhật trạng thái lịch hẹn ${id} thành ${status}`);
 
-            responseSuccess(res, appointment, 'Cập nhật trạng thái thành công');
+            const updatedAppointment = await loadAppointmentWithRelations(id);
+
+            responseSuccess(res, updatedAppointment, 'Cập nhật trạng thái thành công');
         } catch (error) {
             next(error);
         }
@@ -173,12 +181,17 @@ class AppointmentController {
                 throw new NotFoundError('Lịch hẹn không tồn tại');
             }
 
-            // Soft delete - set status to cancelled
+            if (req.user.role !== 'admin' && appointment.customer_id !== req.user.user_id) {
+                throw new AuthorizationError('Bạn chỉ có thể hủy lịch của mình');
+            }
+
             await appointment.update({ status: 'cancelled' });
 
             logger.info(`Hủy lịch hẹn: ID ${id}`);
 
-            responseSuccess(res, null, 'Hủy lịch hẹn thành công');
+            const canceled = await loadAppointmentWithRelations(id);
+
+            responseSuccess(res, canceled, 'Hủy lịch hẹn thành công');
         } catch (error) {
             next(error);
         }
@@ -192,13 +205,11 @@ class AppointmentController {
                 throw new ValidationError('Ngày là thông tin bắt buộc');
             }
 
-            // Get barber's working hours
             const barber = await Barber.findByPk(barber_id);
             if (!barber) {
                 throw new NotFoundError('Thợ cắt không tìm thấy');
             }
 
-            // Get all appointments for that day
             const appointments = await Appointment.findAll({
                 where: {
                     barber_id,
@@ -210,11 +221,7 @@ class AppointmentController {
 
             const bookedTimes = appointments.map(a => a.appointment_time);
 
-            // Generate time slots (30 minute intervals)
             const slots = [];
-            const [startHour, startMin] = barber.working_start_time.split(':');
-            const [endHour, endMin] = barber.working_end_time.split(':');
-
             let currentTime = new Date(`2000-01-01 ${barber.working_start_time}`);
             const endTime = new Date(`2000-01-01 ${barber.working_end_time}`);
 

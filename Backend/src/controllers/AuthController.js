@@ -9,6 +9,7 @@ class AuthController {
     async register(req, res, next) {
         try {
             const { full_name, email, phone, password_hash, role } = req.body;
+            const cleanedPhone = phone?.trim() || null;
 
             // Validate input
             await authValidator.register.validateAsync(req.body);
@@ -23,7 +24,7 @@ class AuthController {
             const newUser = await User.create({
                 full_name,
                 email,
-                phone,
+                phone: cleanedPhone,
                 password_hash,
                 role: role || 'customer',
                 is_active: true
